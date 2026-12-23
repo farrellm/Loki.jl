@@ -58,16 +58,18 @@ Three CausalFrames facilities carry most of the weight:
   pipeline. Loki uses it for the result cache, for tables handed to a session,
   and to place an in-sample model at the start of its window.
 
-Loki reads the `run` field of a `CausalPipeline` to wrap one (`tagged`,
-`cachedsource`) or to serve, from its own `run`, a pipeline built from a frame
-it has just materialized (`fitonce`, `insample`), and the engine drains a run's
-chunks from it directly. The field is the documented shape of the type, but an
-accessor would make that dependence explicit.
-`applyfit` and `fitinput` also read CausalFrames' fitting summarizers: the type
+Loki runs a pipeline from inside another's `run` through the exported
+`runchunks(ctx, p)`: to wrap one (`tagged`, `cachedsource`), to serve a pipeline
+built from a frame it has just materialized (`fitonce`, `insample`), and to
+drain a run's chunks in the engine. A pipeline's `run` field is private to
+CausalFrames.
+
+There is one exception to the exported API. `applyfit` and `fitinput` read
+CausalFrames' fitting summarizers: the type
 parameters of `LinearRegression{P,Y}` and `FitModel{N,P,Y,M}` (predictors,
 response, model column) and `LinearRegression`'s `intercept` and `name` fields,
 which decide the coefficient column names. Accessors for those would make that
-dependence explicit too. Candidates to move upstream once
+dependence explicit. Candidates to move upstream once
 they have settled: those accessors, the `Lags` and `EMA` summarizers (neither is
 time-series-model-specific), and `difference`.
 
@@ -540,9 +542,9 @@ end
 so a run reports progress per chunk and can be cancelled between chunks. A new
 run request cancels the one in flight. Concretely, `run!(session, targets;
 context, progress)` compiles every target, records build errors, and spawns the
-worker. The worker drains each target's chunks from its pipeline's `run`
-directly, rather than through `stream`, whose per-chunk frames the cache would
-have to copy back out, and assembles them with the public `CausalFrame`
+worker. The worker drains each target's chunks with `runchunks`, rather than
+through `stream`, whose per-chunk frames the cache would have to copy back out,
+and assembles them with the public `CausalFrame`
 constructor. A cancelled run caches nothing and leaves its targets `:idle`. One CausalFrames caveat applies:
 abandoning a stream leaves a sink upstream of the cancellation point
 unfinalized. Loki therefore evaluates write nodes (`writecsv`, `writeparquet`,
@@ -1203,8 +1205,8 @@ design.
 
 ## Open questions
 
-- **Upstreaming.** Whether `Lags`, `EMA`, `difference` and a `CausalPipeline`
-  run accessor belong in CausalFrames.
+- **Upstreaming.** Whether `Lags`, `EMA` and `difference` belong in
+  CausalFrames.
 - **Undo and redo** across two clients: a single linear history, or one per
   origin.
 - **Shipping the bundle to users without Node.** `assets/web` is built, not

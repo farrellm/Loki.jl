@@ -94,12 +94,17 @@ request(c::MCPClient, method::AbstractString, params = Dict{String,Any}()) =
 
 # One tool call: the JSON its one text content carries, and whether the tool
 # reported a failure. A JSON-RPC-level error is a bug in the layer, not a tool
-# result, so it raises here.
+# result, so it raises here. ModelContextProtocol 0.7.1 and later answer a call
+# missing a required argument themselves, in prose; that is wrapped as Loki's own
+# errors are, and anything else that is not JSON still throws.
 function call(c::MCPClient, name::AbstractString, args = Dict{String,Any}())
     r = request(c, "tools/call", Dict("name" => name, "arguments" => args))
     haskey(r, :error) && error("tools/call $name: $(r.error.message)")
     res = r.result
-    return JSON3.read(res.content[1].text), get(res, :isError, false)
+    text, failed = res.content[1].text, get(res, :isError, false)
+    failed && startswith(text, "Missing required argument") &&
+        return (; error = text), failed
+    return JSON3.read(text), failed
 end
 
 # The payload of a call that must have succeeded.

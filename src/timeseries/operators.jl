@@ -307,9 +307,7 @@ function fitonce(trainctx::Context, s::Summarizer; key = nothing)
         fit = p |> summarize(s; key)
         return CausalPipeline() do ctx::Context
             frame = load(trainctx, fit)
-            # One of Loki's recorded reads of a pipeline's `run` field: the
-            # fitted frame is served as this pipeline's source.
-            return readtable(frame; checkcontext = false).run(ctx)
+            return runchunks(ctx, readtable(frame; checkcontext = false))
         end
     end
 end

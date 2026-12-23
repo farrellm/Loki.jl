@@ -208,6 +208,28 @@ end
         @test_throws ArgumentError Loki.resultsummary(whole; columns = [:nope])
     end
 
+    # Dates and times are ordered but not summable: extremes and ends, no mean.
+    @testset "resultsummary of dates and times" begin
+        stamps = Dates.DateTime(2024, 1, 1) .+ Dates.Hour.(0:5)
+        # Out of order, so the extremes are not the ends, and missing at the end.
+        due = [Dates.Date(2024, 3, 2), Dates.Date(2024, 1, 9), missing,
+            Dates.Date(2024, 5, 7), Dates.Date(2024, 2, 1), missing]
+        df = DataFrame(time = stamps, due = due)
+        ctx = Context(stamps[1], stamps[end] + Dates.Hour(1))
+        r = Loki.resultsummary(CausalFrame(ctx, df))
+        by = Dict(c["name"] => c for c in r.summary["columns"])
+        @test by["time"]["n"] == 6 && by["time"]["missing"] == 0
+        @test by["time"]["min"] == by["time"]["first"] == "2024-01-01T00:00:00"
+        @test by["time"]["max"] == by["time"]["last"] == "2024-01-01T05:00:00"
+        @test by["due"]["n"] == 4 && by["due"]["missing"] == 2
+        @test by["due"]["min"] == "2024-01-09" && by["due"]["max"] == "2024-05-07"
+        @test by["due"]["first"] == "2024-03-02" && by["due"]["last"] == "2024-02-01"
+        @test !haskey(by["due"], "mean")
+        @test samediagnostic(
+            Loki.resultsummary(CausalFrame(ctx, [df[1:2, :], df[3:3, :], df[4:6, :]])), r)
+        @test JSON3.read(JSON3.write(r)).summary.rows == 6
+    end
+
     # A frame of fitted models previews as text rather than failing to serialize.
     @testset "preview of an opaque column" begin
         models = load(Context(0, 41),
