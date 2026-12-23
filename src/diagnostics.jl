@@ -460,10 +460,10 @@ mutable struct NumberAcc{T<:Real}
     max::Union{Nothing,T}
     first::Union{Nothing,T}
     last::Union{Nothing,T}
+    # The only constructor: the default one could not infer `T` from `nothing`s.
+    NumberAcc{T}() where {T<:Real} =
+        new{T}(0, 0, 0.0, 0.0, nothing, nothing, nothing, nothing)
 end
-
-NumberAcc{T}() where {T<:Real} =
-    NumberAcc{T}(0, 0, 0.0, 0.0, nothing, nothing, nothing, nothing)
 
 # Times are ordered but not summable: their extremes and ends, and nothing else.
 mutable struct OrderAcc{T}
@@ -473,9 +473,8 @@ mutable struct OrderAcc{T}
     max::Union{Nothing,T}
     first::Union{Nothing,T}
     last::Union{Nothing,T}
+    OrderAcc{T}() where {T} = new{T}(0, 0, nothing, nothing, nothing, nothing)
 end
-
-OrderAcc{T}() where {T} = OrderAcc{T}(0, 0, nothing, nothing, nothing, nothing)
 
 # Everything else — strings, symbols, a column of fitted models. Distinct values
 # are worth having for a key column and worthless for a column of models, so
