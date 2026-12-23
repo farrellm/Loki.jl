@@ -507,12 +507,12 @@ function executerun(s::Session, run::Run, ctx::Context, jobs::Vector{Job}, progr
 end
 
 # Drain one job's chunks — `nothing` if cancelled part way. The chunks come from
-# the pipeline's `run` directly (a recorded read of the field): `stream` would
-# wrap each in a frame the cache would then have to copy back out.
+# `runchunks`: `stream` would wrap each in a frame the cache would then have to
+# copy back out, and reports a chunk only once it has pulled the next.
 function streamjob(run::Run, ctx::Context, job::Job, progress)
     chunks = DataFrame[]
     rows = 0
-    for chunk in job.pipeline.run(ctx)
+    for chunk in runchunks(ctx, job.pipeline)
         run.cancelled[] && return nothing
         push!(chunks, chunk)
         rows += nrow(chunk)

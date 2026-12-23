@@ -134,12 +134,12 @@ same reason StateSpaceModels is `import StateSpaceModels as SSM`: its
   single-chunk one holding the same rows, which is what keeps it that way.
 - Anything a diagnostic reports is sanitized where it is built: `JSON3.write`
   refuses `NaN` and `Inf`, and degenerate input produces both.
-- Depend only on CausalFrames' **exported** API. The known exceptions are
+- Depend only on CausalFrames' **exported** API. To run one
+  pipeline from another's `run`, call `runchunks(ctx, p)`: the `run` field is
+  private and its signature has changed before. The one known exception is
   recorded in DESIGN.md's "Relationship to CausalFrames": reading
-  `CausalPipeline`'s `run` field (`tagged`, `cachedsource`, `fitonce`,
-  `insample`, the engine's chunk drain), and reading `LinearRegression`'s and
-  `FitModel`'s type parameters and fields (`applyfit`, `fitinput`). Don't add
-  others without recording them there.
+  `LinearRegression`'s and `FitModel`'s type parameters and fields (`applyfit`,
+  `fitinput`). Don't add others without recording them there.
 - Every operator is a CausalFrames source or curried transform —
   `difference(:x)` returns `CausalPipeline -> CausalPipeline`, with the
   uncurried `difference(p, :x)` a thin wrapper — and is *causal*: output at

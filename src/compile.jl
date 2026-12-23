@@ -34,7 +34,7 @@ function tagged(p::CausalPipeline, id::AbstractString)
     nid = String(id)
     return CausalPipeline() do ctx::Context
         chunks = try
-            p.run(ctx)
+            runchunks(ctx, p)
         catch err
             err isa InterruptException && rethrow()
             throw(tagerror(err, nid))
@@ -71,7 +71,7 @@ sub-context differs from a slice of its result.
 """
 function cachedsource(frame::CausalFrame, fallback::CausalPipeline)
     return CausalPipeline() do ctx::Context
-        return ctx == context(frame) ? readtable(frame).run(ctx) : fallback.run(ctx)
+        return runchunks(ctx, ctx == context(frame) ? readtable(frame) : fallback)
     end
 end
 

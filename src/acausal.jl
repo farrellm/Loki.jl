@@ -45,9 +45,8 @@ function insample(s::Summarizer; fitcontext::Union{Nothing,Context} = nothing,
         return CausalPipeline() do ctx::Context
             models = DataFrame(load(something(fitcontext, ctx), fit))
             placed = readtable(models; time = _ -> ctx.start)
-            # A read of the composed pipeline's `run` field, as in `fitonce`:
-            # the fit is materialized once per run, before the stream starts.
-            return Loki.applyfit(s, p, placed; key).run(ctx)
+            # The fit is materialized once per run, before the stream starts.
+            return runchunks(ctx, Loki.applyfit(s, p, placed; key))
         end
     end
 end
