@@ -116,8 +116,8 @@ Milestone 5 (breadth) is next.
 CausalFrames (`../CausalFrames`, github.com/farrellm/CausalFrames.jl) is not
 registered. `Project.toml` names it in `[sources]` by URL, which every
 supported Julia reads. To work against a local CausalFrames checkout,
-`Pkg.develop(path="../CausalFrames")` (this only touches the gitignored
-Manifest).
+`Pkg.develop(path="../CausalFrames")`. This also rewrites the `[sources]` entry
+in `Project.toml` to the local path: restore it before committing.
 
 Loki takes CausalFrames' optional dependencies — DuckDB, Parquet2,
 MLJModelInterface — as hard dependencies, so loading Loki loads all three
