@@ -159,7 +159,9 @@ reproduces it.
 - Quick fit: from any series port, show the proposal, then add the fit node, wire
   it, run it and open its residual panel. The MCP tool `fit_insample` already
   adds and wires a fit; move that into a function both call.
-- Promote to node: add the matching `addrollingcolumns` node to the graph.
+- Promote to node: Series and Distribution offer a rolling mean and standard
+  deviation, added as an `addrollingcolumns` node. No other diagnostic offers it;
+  DESIGN.md's "each causal diagnostic" is narrowed to say so.
 
 **Tests:** suggestions on simulated AR, MA and seasonal series with known orders;
 the browser flow in both Playwright projects.
@@ -215,7 +217,10 @@ other has since built on.
   them in place.
 - Steps that belong together are one entry: quick fit, `fit_insample`, and
   repeated moves of one node.
-- A new edit clears redo. Opening a file or resetting clears both. The history is
+- The browser can undo anything. The MCP `undo` refuses unless the last change was
+  the agent's own, so an agent cannot take back the user's edit.
+- A new edit clears redo. Opening a file or resetting clears both, so neither can
+  be undone. The history is
   capped and is not saved in `.loki.json`.
 - Node ids are never reused, so `nextid` is not rolled back.
 - Undo invalidates only the nodes whose upstream hash changed. A move invalidates
@@ -226,7 +231,8 @@ and what it would undo, in the graph response; buttons in the session bar and
 keyboard shortcuts that leave text fields alone; MCP tools `undo` and `redo`.
 
 **Tests:** for each command, edit then undo gives back the same graph JSON, and
-redo restores the edit; a run in flight during an undo cannot store a stale
+redo restores the edit; the MCP `undo` refuses after a
+user's edit; a run in flight during an undo cannot store a stale
 result; an agent's edit undone from the browser arrives as an event.
 
 **DESIGN.md:** move undo and redo out of "Open questions".
@@ -237,15 +243,13 @@ result; an agent's edit undone from the browser arrives as an event.
 only version 2, and so does its default branch. Loki uses one function,
 `lyapd`. Leave the PR open and revisit when StateSpaceModels moves.
 
-## Decisions to make
+## Decisions made
 
-Each has a recommendation; none blocks PRs 1 to 5.
+Settled 2026-12-23, and written into the PRs above:
 
-| PR | Question | Recommendation |
-|---|---|---|
-| 6 | Which diagnostics offer promote to node? DESIGN.md says "each causal diagnostic" without naming any. | Only Series and Distribution, as a rolling mean and standard deviation |
-| 9 | May the agent undo the user's edits? | No: the MCP `undo` refuses unless the last change was the agent's. The browser can undo anything |
-| 9 | Should opening a file be undoable? | No: it clears the history |
+- **PR 6:** only Series and Distribution offer promote to node.
+- **PR 9:** the agent may undo only its own latest change.
+- **PR 9:** opening a file clears the history and cannot be undone.
 
 ## Not planned here
 
