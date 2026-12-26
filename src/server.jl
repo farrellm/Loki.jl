@@ -439,9 +439,8 @@ function buildrouter(srv::Server)
             # node's, and a `null` removes one. Sending the whole object instead
             # would make two quick edits race — the second would be built from a
             # copy taken before the first landed, and would silently undo it.
-            haskey(body, "params") && updatenode!(s, id,
-                mergeparams(lock(() -> getnode(s.graph, id).params, s.lock),
-                    Dict{String,Any}(body["params"])))
+            haskey(body, "params") &&
+                patchparams!(s, id, Dict{String,Any}(body["params"]))
             haskey(body, "position") &&
                 setposition!(s, id, Tuple(Float64.(body["position"])))
             (haskey(body, "params") || haskey(body, "position")) ||
@@ -746,6 +745,13 @@ function fileentry(path::AbstractString, name::AbstractString)
         nothing
     end
 end
+
+# Read, merged and written under one hold of the lock: requests run in parallel,
+# and one that read before another wrote would undo it.
+patchparams!(s::Session, id::AbstractString, given::AbstractDict) =
+    lock(s.lock) do
+        updatenode!(s, id, mergeparams(getnode(s.graph, id).params, given))
+    end
 
 function mergeparams(current::AbstractDict, given::AbstractDict)
     merged = Dict{String,Any}(current)

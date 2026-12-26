@@ -377,6 +377,28 @@ end
         end
     end
 
+    # Two quick edits each send only what they changed. Holding the lock until both
+    # are waiting for it makes them overlap, as they do on a slow first request.
+    @testset "edits arriving together both survive" begin
+        withserver() do ctx
+            id = asjson(ask(ctx, "POST", "/api/nodes"; body = Dict("kind" => "ema"))).id
+            for round in 1:5
+                edits = lock(ctx.s.lock) do
+                    tasks = [
+                        Threads.@spawn ask(ctx, "PATCH", "/api/nodes/$id";
+                            body = Dict("params" => p)) for
+                        p in (Dict("column" => "x$round"), Dict("span" => round))
+                    ]
+                    sleep(0.3)
+                    tasks
+                end
+                @test all(t -> fetch(t).status == 200, edits)
+                params = Loki.getnode(ctx.s.graph, id).params
+                @test (params["column"], params["span"]) == ("x$round", round)
+            end
+        end
+    end
+
     @testset "results and diagnostics" begin
         withserver() do ctx
             n1, n2, _ = buildchain(ctx)
