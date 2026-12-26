@@ -6,7 +6,6 @@ own section when it merges. Written 2026-12-23 against `71aceb5`.
 
 | # | PR | Repository | Depends on | Closes |
 |---|---|---|---|---|
-| 1 | Serve on HTTP 2 | Loki | – | #34 |
 | 2 | Export a way to release a chunk iterator | CausalFrames | – | |
 | 3 | Close source files when a run is cancelled | Loki | 2 | |
 | 4 | Key selector and lag count in the diagnostics panel | Loki | – | |
@@ -16,7 +15,7 @@ own section when it merges. Written 2026-12-23 against `71aceb5`.
 | 8 | More diagnostics | Loki | 4 | |
 | 9 | Undo and redo | Loki | 7 | |
 
-PRs 1 to 3 are maintenance. PRs 4 to 9 are Milestone 5. Independent PRs can be
+PRs 2 and 3 are maintenance. PRs 4 to 9 are Milestone 5. Independent PRs can be
 taken in any order; the numbering is the recommended one.
 
 **Milestone 3 is marked done, but parts of it were never built.** DESIGN.md
@@ -39,42 +38,6 @@ DESIGN.md also says a diagnostic suggests a Box–Cox `λ`; none does (PR 8).
   projects. It uses the tokens already in `theme.css`.
 - Passes the Julia suite, the docs build, vitest, lint, `format:check` and
   Playwright.
-
-## 1. Serve on HTTP 2
-
-DESIGN.md pins HTTP.jl to 1.x because HTTP 2's WebSocket server could not share a
-port with the REST API. **That is no longer true.** A probe against HTTP 2.18.0
-served a `Router` and a WebSocket from one `HTTP.listen!` handler on one port,
-refused an upgrade with a 403, and force-closed with a socket open.
-
-**Changes**, in `src/server.jl`:
-
-- `HTTP.serve!(…; stream = true, verbose = -1)` becomes `HTTP.listen!`. It still
-  takes `listenany`; check whether port 0 needs it.
-- `req.body = read(stream)` throws, because a request's body type is now fixed.
-  Build a new `HTTP.Request(method, target, headers, body)` instead.
-- `HTTP.method(req)` is gone; use `req.method`. It is the only `HTTP` name used
-  in `src/` or `test/` that no longer exists.
-- `req.body` is now a `BytesBody`, not a `Vector{UInt8}`. The routes that read
-  it (`readjson`, the context `PUT`, the table upload) need bytes.
-- Pass `allow_h2c = false`. A WebSocket upgrade only works on HTTP/1.1, and
-  `checkhost` accepts a request with no `Host`, so HTTP/2 requests should not
-  reach it untested.
-- Handlers now run on Julia's `:interactive` threads. Diagnostics, `write!` and
-  `freeze!` compute inside a handler and would hold up the socket, so move that
-  work to the default pool with `fetch(Threads.@spawn …)`. Check that the
-  origin (`withorigin`) and the error type both survive the move.
-
-**Compat:** `HTTP = "2.18"`, dropping 1.x rather than supporting both APIs.
-Raise the ModelContextProtocol bound to the first version that allows HTTP 2;
-0.7.3 does.
-
-**Tests:** the existing server, MCP and Playwright suites cover the behaviour.
-Add one request carrying an uploaded body, and one showing the socket still
-answers while a slow diagnostic runs. Repeat the phone check through
-`tailscale serve` by hand, since CI cannot.
-
-**DESIGN.md:** replace the paragraph on the 1.x pin.
 
 ## 2. Export a way to release a chunk iterator (CausalFrames)
 

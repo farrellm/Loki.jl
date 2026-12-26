@@ -808,16 +808,19 @@ enough for a phone on a cellular connection.
 ## Server
 
 `Loki.serve(; port, public_url = get(ENV, "LOKI_PUBLIC_URL", nothing), tables, token, open_browser = true)`
-starts an HTTP.jl server (`HTTP.serve!`, non-blocking) on `127.0.0.1` for the
+starts an HTTP.jl server (`HTTP.listen!`, non-blocking) on `127.0.0.1` for the
 static bundle, a REST API and one WebSocket, and returns the session;
 `Loki.stop!(session)` ends it. `port = 0` takes a free one, which `Loki.port`
 then reports — how the tests get one — and `token` is given only to make a run
 reproducible, since it defaults to a fresh random one.
 
-HTTP.jl is pinned to 1.x deliberately. HTTP 2's WebSocket server is a separate
-websocket-only listener that cannot share a port with the REST API, which would
-mean two ports, two origins, and two things for `tailscale serve` to proxy;
-HTTP 1's `stream = true` handler serves both on one socket. Oxygen.jl was
+One `HTTP.listen!` stream handler serves the bundle, the API and the WebSocket on
+one socket, so there is one port, one origin, and one thing for `tailscale serve`
+to proxy. The server speaks HTTP/1.1 only (`allow_h2c = false`): a WebSocket
+cannot be upgraded over HTTP/2. HTTP.jl calls the handler on Julia's
+`:interactive` threads, and a diagnostic, a write or a freeze is heavy enough to
+hold those up, so each request is handled on the default pool while the socket's
+reader and writer stay interactive. Oxygen.jl was
 evaluated and declined: it brings JSON.jl alongside JSON3 — two serializers with
 different `NaN` behaviour, in a process where sanitizing `NaN` is already the
 likeliest failure — plus eight more dependencies and a module-global router, for

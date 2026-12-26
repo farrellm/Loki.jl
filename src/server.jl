@@ -561,7 +561,7 @@ function buildrouter(srv::Server)
         function (req)
             name = String(HTTP.getparams(req)["name"])
             format = get(query(req), "format", "csv")
-            addtable!(s, name, readuploadedtable(req.body, format))
+            addtable!(s, name, readuploadedtable(copy(req.body), format))
             jsonresponse(
                 Dict("name" => name,
                     "table" => tableevent(lock(() -> s.tables[name], s.lock))); status = 201)
@@ -1000,7 +1000,7 @@ function writeresponse(stream::HTTP.Stream, resp::HTTP.Response)
         HTTP.setheader(stream, k => v)
     end
     HTTP.startwrite(stream)
-    HTTP.method(stream.message) == "HEAD" || write(stream, resp.body)
+    stream.message.method == "HEAD" || write(stream, resp.body)
     return nothing
 end
 
@@ -1018,9 +1018,14 @@ function servestream(srv::Server, stream::HTTP.Stream)
             jsonerror(401, "unauthorized"))
         return HTTP.WebSockets.upgrade(ws -> serveesocket(srv, ws), stream)
     end
-    req.body = read(stream)
+    # A new request, because a server request's body has a fixed type.
+    full = HTTP.Request(req.method, req.target, req.headers, read(stream))
     HTTP.closeread(stream)
-    return writeresponse(stream, handlerequest(srv, req))
+    # HTTP.jl runs handlers on the interactive threads, where a diagnostic, a write
+    # or a freeze would hold up every other connection. `handlerequest` sets the
+    # origin and maps its own errors, so nothing has to cross between the tasks.
+    resp = fetch(Threads.@spawn :default handlerequest(srv, full))
+    return writeresponse(stream, resp)
 end
 
 # --- the WebSocket ----------------------------------------------------------------
@@ -1047,7 +1052,8 @@ function serveesocket(srv::Server, ws)
     beat = Timer(HEARTBEATSECONDS; interval = HEARTBEATSECONDS) do _
         offer!(sub, Event(:heartbeat, :ui, 0, time(), Dict{String,Any}()))
     end
-    writer = Threads.@spawn socketwriter(ws, sub)
+    # Interactive, as the reader is, so events still go out during heavy work.
+    writer = Threads.@spawn :interactive socketwriter(ws, sub)
     lock(srv.lock) do
         push!(srv.sockets, ws)
         push!(srv.subscribers, sub)
@@ -1168,8 +1174,9 @@ function serve(s::Session; port::Integer = 8712,
         ReentrantLock(), nothing, Int(port), Set{String}(), Set{String}(), nothing,
         nothing)
     srv.router = buildrouter(srv)
-    http = HTTP.serve!("127.0.0.1", Int(port); stream = true, listenany = port == 0,
-        verbose = -1) do stream
+    # No HTTP/2: a WebSocket cannot be upgraded over it, and no browser speaks it
+    # without TLS, which `tailscale serve` ends before the request gets here.
+    http = HTTP.listen!("127.0.0.1", Int(port); allow_h2c = false) do stream
         servestream(srv, stream)
     end
     srv.http = http

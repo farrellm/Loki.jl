@@ -4,6 +4,8 @@
 using HTTP: HTTP
 using Random: Xoshiro, randn
 
+const HANDLERPOOL = Ref(:none)
+
 # Start a server on a free port, run `body(ctx)`, and always stop it — a leaked
 # listener would fail Aqua's persistent-tasks check and every test after this one.
 function withserver(body; public_url = "https://ws.example-tailnet.ts.net",
@@ -28,7 +30,8 @@ function serversession()
 end
 
 # One request, never retried and never raising on a status: the status is the
-# thing under test.
+# thing under test. HTTP.jl's cookie jar is off, because it would carry one
+# server's session cookie to the next, and into the requests that must have none.
 function ask(ctx, method, path; token = ctx.token, headers = Pair{String,String}[],
     body = nothing)
     hs = Pair{String,String}[headers...]
@@ -36,7 +39,7 @@ function ask(ctx, method, path; token = ctx.token, headers = Pair{String,String}
     body === nothing || push!(hs, "Content-Type" => "application/json")
     return HTTP.request(method, ctx.base * path, hs,
         body === nothing ? UInt8[] : JSON3.write(body);
-        status_exception = false, retry = false, redirect = false)
+        status_exception = false, retry = false, redirect = false, cookies = false)
 end
 
 asjson(r) = JSON3.read(String(r.body))
@@ -357,7 +360,7 @@ end
             csv = "time,y\n1,1.5\n2,2.5\n3,3.5\n"
             up = HTTP.request("POST", ctx.base * "/api/tables/uploaded?format=csv",
                 ["Authorization" => "Bearer $(ctx.token)"], Vector{UInt8}(csv);
-                status_exception = false, retry = false)
+                status_exception = false, retry = false, cookies = false)
             @test up.status == 201
             @test asjson(up).table.rows == 3
             @test nrow(ctx.s.tables["uploaded"]) == 3
@@ -366,13 +369,13 @@ end
             timeless = "sym,score\nAAPL,1.5\nMSFT,2.5\n"
             up2 = HTTP.request("POST", ctx.base * "/api/tables/scores?format=csv",
                 ["Authorization" => "Bearer $(ctx.token)"], Vector{UInt8}(timeless);
-                status_exception = false, retry = false)
+                status_exception = false, retry = false, cookies = false)
             @test up2.status == 201
             @test names(ctx.s.tables["scores"]) == ["sym", "score"]
 
             empty = HTTP.request("POST", ctx.base * "/api/tables/nothing?format=csv",
                 ["Authorization" => "Bearer $(ctx.token)"], UInt8[];
-                status_exception = false, retry = false)
+                status_exception = false, retry = false, cookies = false)
             @test empty.status == 400
         end
     end
@@ -396,6 +399,24 @@ end
                 params = Loki.getnode(ctx.s.graph, id).params
                 @test (params["column"], params["span"]) == ("x$round", round)
             end
+        end
+    end
+
+    # HTTP.jl calls the handler on the interactive threads, and work there would
+    # hold up every socket. A clock's interval is evaluated inside the request.
+    @testset "requests are handled on the default thread pool" begin
+        withserver() do ctx
+            HANDLERPOOL[] = :none
+            id = asjson(
+                ask(ctx, "POST", "/api/nodes";
+                    body = Dict("kind" => "clock",
+                        "params" => Dict(
+                            "interval" => "(Main.HANDLERPOOL[] = Threads.threadpool(); 10)",
+                        ))),
+            ).id
+            @test ask(ctx, "POST", "/api/nodes/$id/freeze"; body = Dict()).status in
+                  (200, 201)
+            @test HANDLERPOOL[] === :default
         end
     end
 
