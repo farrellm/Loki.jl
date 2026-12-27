@@ -732,15 +732,22 @@ end
                 end
                 @test refused || label == ""
             end
-            # ... and still accepted with one.
-            ok = try
-                HTTP.WebSockets.open(ws -> nothing,
-                    "ws://127.0.0.1:$(ctx.port)/ws?token=$(ctx.token)")
-                true
-            catch
-                false
+            # ... and still accepted with one, from a browser on this machine and
+            # from one that `tailscale serve` proxies here: that origin is `https`,
+            # though the request reaches this socket in the clear.
+            public = "ws.example-tailnet.ts.net"
+            for headers in (Pair{String,String}[],
+                ["Origin" => "http://127.0.0.1:$(ctx.port)"],
+                ["Host" => public, "Origin" => "https://$public"])
+                ok = try
+                    HTTP.WebSockets.open(ws -> nothing,
+                        "ws://127.0.0.1:$(ctx.port)/ws?token=$(ctx.token)"; headers)
+                    true
+                catch
+                    false
+                end
+                @test ok
             end
-            @test ok
         end
     end
 

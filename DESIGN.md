@@ -820,7 +820,10 @@ to proxy. The server speaks HTTP/1.1 only (`allow_h2c = false`): a WebSocket
 cannot be upgraded over HTTP/2. HTTP.jl calls the handler on Julia's
 `:interactive` threads, and a diagnostic, a write or a freeze is heavy enough to
 hold those up, so each request is handled on the default pool while the socket's
-reader and writer stay interactive. Oxygen.jl was
+reader and writer stay interactive. HTTP.jl's own WebSocket origin check is
+turned off: it refuses the `https` origin that `tailscale serve` proxies over
+plain HTTP, and Loki's own `Origin` check runs first.
+Oxygen.jl was
 evaluated and declined: it brings JSON.jl alongside JSON3 — two serializers with
 different `NaN` behaviour, in a process where sanitizing `NaN` is already the
 likeliest failure — plus eight more dependencies and a module-global router, for

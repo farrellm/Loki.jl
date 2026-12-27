@@ -1016,7 +1016,11 @@ function servestream(srv::Server, stream::HTTP.Stream)
             jsonerror(403, "forbidden host"))
         authorized(srv, req) || return writeresponse(stream,
             jsonerror(401, "unauthorized"))
-        return HTTP.WebSockets.upgrade(ws -> serveesocket(srv, ws), stream)
+        # HTTP.jl's own origin check wants the origin's scheme to be this socket's,
+        # which refuses every `https` origin that `tailscale serve` proxies here.
+        # `checkorigin` above has already decided.
+        return HTTP.WebSockets.upgrade(ws -> serveesocket(srv, ws), stream;
+            check_origin = _ -> true)
     end
     # A new request, because a server request's body has a fixed type.
     full = HTTP.Request(req.method, req.target, req.headers, read(stream))
