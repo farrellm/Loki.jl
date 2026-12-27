@@ -262,9 +262,7 @@ function updatenodetool(s::Session, args::AbstractDict)
     # Merged, not replaced, and a `null` removes one — `PATCH /api/nodes/:id`'s
     # rule, for its reason: two quick edits built from the same copy would
     # silently undo one another.
-    params === nothing || updatenode!(s, id,
-        mergeparams(lock(() -> getnode(s.graph, id).params, s.lock),
-            argdict(args, "params")))
+    params === nothing || patchparams!(s, id, argdict(args, "params"))
     position === nothing || setposition!(s, id, argposition(args))
     return nodepayload(s, id)
 end

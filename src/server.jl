@@ -403,7 +403,10 @@ end
 
 function buildrouter(srv::Server)
     s = srv.session
-    r = HTTP.Router()
+    # HTTP.jl's own 404 and 405 have an `EmptyBody`, which `writeresponse` cannot
+    # write to a stream, and which says nothing to a client that reads `error`.
+    r = HTTP.Router(_ -> jsonerror(404, "no such route"),
+        _ -> jsonerror(405, "method not allowed"))
 
     HTTP.register!(r, "GET", "/api/nodekinds", _ -> jsonresponse(nodekindsjson()))
 
@@ -421,8 +424,7 @@ function buildrouter(srv::Server)
                 Dict{String,Any}(get(body, "params", Dict{String,Any}()));
                 id = get(body, "id", nothing),
                 position = Tuple(Float64.(get(body, "position", [0.0, 0.0]))))
-            jsonresponse(Dict("id" => id, "node" => nodeevent(getnode(s.graph, id)));
-                status = 201)
+            jsonresponse(Dict("id" => id, "node" => lockednodeevent(s, id)); status = 201)
         end,
     )
 
@@ -439,14 +441,13 @@ function buildrouter(srv::Server)
             # node's, and a `null` removes one. Sending the whole object instead
             # would make two quick edits race — the second would be built from a
             # copy taken before the first landed, and would silently undo it.
-            haskey(body, "params") && updatenode!(s, id,
-                mergeparams(lock(() -> getnode(s.graph, id).params, s.lock),
-                    Dict{String,Any}(body["params"])))
+            haskey(body, "params") &&
+                patchparams!(s, id, Dict{String,Any}(body["params"]))
             haskey(body, "position") &&
                 setposition!(s, id, Tuple(Float64.(body["position"])))
             (haskey(body, "params") || haskey(body, "position")) ||
                 throw(ArgumentError("give params, position, or both"))
-            jsonresponse(Dict("node" => nodeevent(getnode(s.graph, id))))
+            jsonresponse(Dict("node" => lockednodeevent(s, id)))
         end,
     )
 
@@ -521,11 +522,9 @@ function buildrouter(srv::Server)
         "/api/contexts/{name}",
         function (req)
             name = contextparam(req)
-            setcontext!(s, name, readcontext(JSON3.read(String(req.body))))
-            jsonresponse(
-                Dict("name" => String(name),
-                    "context" => contextevent(s.contexts[name])),
-            )
+            ctx = readcontext(JSON3.read(String(req.body)))
+            setcontext!(s, name, ctx)
+            jsonresponse(Dict("name" => String(name), "context" => contextevent(ctx)))
         end,
     )
 
@@ -562,7 +561,7 @@ function buildrouter(srv::Server)
         function (req)
             name = String(HTTP.getparams(req)["name"])
             format = get(query(req), "format", "csv")
-            addtable!(s, name, readuploadedtable(req.body, format))
+            addtable!(s, name, readuploadedtable(copy(req.body), format))
             jsonresponse(
                 Dict("name" => name,
                     "table" => tableevent(lock(() -> s.tables[name], s.lock))); status = 201)
@@ -746,6 +745,17 @@ function fileentry(path::AbstractString, name::AbstractString)
         nothing
     end
 end
+
+# Requests run in parallel, so another one may be changing the graph right now.
+lockednodeevent(s::Session, id::AbstractString) =
+    lock(() -> nodeevent(getnode(s.graph, id)), s.lock)
+
+# Read, merged and written under one hold of the lock: requests run in parallel,
+# and one that read before another wrote would undo it.
+patchparams!(s::Session, id::AbstractString, given::AbstractDict) =
+    lock(s.lock) do
+        updatenode!(s, id, mergeparams(getnode(s.graph, id).params, given))
+    end
 
 function mergeparams(current::AbstractDict, given::AbstractDict)
     merged = Dict{String,Any}(current)
@@ -994,7 +1004,7 @@ function writeresponse(stream::HTTP.Stream, resp::HTTP.Response)
         HTTP.setheader(stream, k => v)
     end
     HTTP.startwrite(stream)
-    HTTP.method(stream.message) == "HEAD" || write(stream, resp.body)
+    stream.message.method == "HEAD" || write(stream, resp.body)
     return nothing
 end
 
@@ -1010,11 +1020,20 @@ function servestream(srv::Server, stream::HTTP.Stream)
             jsonerror(403, "forbidden host"))
         authorized(srv, req) || return writeresponse(stream,
             jsonerror(401, "unauthorized"))
-        return HTTP.WebSockets.upgrade(ws -> serveesocket(srv, ws), stream)
+        # HTTP.jl's own origin check wants the origin's scheme to be this socket's,
+        # which refuses every `https` origin that `tailscale serve` proxies here.
+        # `checkorigin` above has already decided.
+        return HTTP.WebSockets.upgrade(ws -> serveesocket(srv, ws), stream;
+            check_origin = _ -> true)
     end
-    req.body = read(stream)
+    # A new request, because a server request's body has a fixed type.
+    full = HTTP.Request(req.method, req.target, req.headers, read(stream))
     HTTP.closeread(stream)
-    return writeresponse(stream, handlerequest(srv, req))
+    # HTTP.jl runs handlers on the interactive threads, where a diagnostic, a write
+    # or a freeze would hold up every other connection. `handlerequest` sets the
+    # origin and maps its own errors, so nothing has to cross between the tasks.
+    resp = fetch(Threads.@spawn :default handlerequest(srv, full))
+    return writeresponse(stream, resp)
 end
 
 # --- the WebSocket ----------------------------------------------------------------
@@ -1041,7 +1060,8 @@ function serveesocket(srv::Server, ws)
     beat = Timer(HEARTBEATSECONDS; interval = HEARTBEATSECONDS) do _
         offer!(sub, Event(:heartbeat, :ui, 0, time(), Dict{String,Any}()))
     end
-    writer = Threads.@spawn socketwriter(ws, sub)
+    # Interactive, as the reader is, so events still go out during heavy work.
+    writer = Threads.@spawn :interactive socketwriter(ws, sub)
     lock(srv.lock) do
         push!(srv.sockets, ws)
         push!(srv.subscribers, sub)
@@ -1162,8 +1182,12 @@ function serve(s::Session; port::Integer = 8712,
         ReentrantLock(), nothing, Int(port), Set{String}(), Set{String}(), nothing,
         nothing)
     srv.router = buildrouter(srv)
-    http = HTTP.serve!("127.0.0.1", Int(port); stream = true, listenany = port == 0,
-        verbose = -1) do stream
+    # No HTTP/2: a WebSocket cannot be upgraded over it, and no browser speaks it
+    # without TLS, which `tailscale serve` ends before the request gets here.
+    # `invokelatest`, because the REPL goes on defining methods — a node kind, a
+    # package whose table type is added — after the server has started.
+    http = HTTP.listen!("127.0.0.1", Int(port); allow_h2c = false,
+        invokelatest = true) do stream
         servestream(srv, stream)
     end
     srv.http = http

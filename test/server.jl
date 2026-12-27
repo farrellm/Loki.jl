@@ -4,6 +4,8 @@
 using HTTP: HTTP
 using Random: Xoshiro, randn
 
+const HANDLERPOOL = Ref(:none)
+
 # Start a server on a free port, run `body(ctx)`, and always stop it — a leaked
 # listener would fail Aqua's persistent-tasks check and every test after this one.
 function withserver(body; public_url = "https://ws.example-tailnet.ts.net",
@@ -28,7 +30,8 @@ function serversession()
 end
 
 # One request, never retried and never raising on a status: the status is the
-# thing under test.
+# thing under test. HTTP.jl's cookie jar is off, because it would carry one
+# server's session cookie to the next, and into the requests that must have none.
 function ask(ctx, method, path; token = ctx.token, headers = Pair{String,String}[],
     body = nothing)
     hs = Pair{String,String}[headers...]
@@ -36,7 +39,7 @@ function ask(ctx, method, path; token = ctx.token, headers = Pair{String,String}
     body === nothing || push!(hs, "Content-Type" => "application/json")
     return HTTP.request(method, ctx.base * path, hs,
         body === nothing ? UInt8[] : JSON3.write(body);
-        status_exception = false, retry = false, redirect = false)
+        status_exception = false, retry = false, redirect = false, cookies = false)
 end
 
 asjson(r) = JSON3.read(String(r.body))
@@ -357,7 +360,7 @@ end
             csv = "time,y\n1,1.5\n2,2.5\n3,3.5\n"
             up = HTTP.request("POST", ctx.base * "/api/tables/uploaded?format=csv",
                 ["Authorization" => "Bearer $(ctx.token)"], Vector{UInt8}(csv);
-                status_exception = false, retry = false)
+                status_exception = false, retry = false, cookies = false)
             @test up.status == 201
             @test asjson(up).table.rows == 3
             @test nrow(ctx.s.tables["uploaded"]) == 3
@@ -366,14 +369,108 @@ end
             timeless = "sym,score\nAAPL,1.5\nMSFT,2.5\n"
             up2 = HTTP.request("POST", ctx.base * "/api/tables/scores?format=csv",
                 ["Authorization" => "Bearer $(ctx.token)"], Vector{UInt8}(timeless);
-                status_exception = false, retry = false)
+                status_exception = false, retry = false, cookies = false)
             @test up2.status == 201
             @test names(ctx.s.tables["scores"]) == ["sym", "score"]
 
             empty = HTTP.request("POST", ctx.base * "/api/tables/nothing?format=csv",
                 ["Authorization" => "Bearer $(ctx.token)"], UInt8[];
-                status_exception = false, retry = false)
+                status_exception = false, retry = false, cookies = false)
             @test empty.status == 400
+        end
+    end
+
+    # Two quick edits each send only what they changed. Holding the lock until both
+    # are waiting for it makes them overlap, as they do on a slow first request.
+    @testset "edits arriving together both survive" begin
+        withserver() do ctx
+            id = asjson(ask(ctx, "POST", "/api/nodes"; body = Dict("kind" => "ema"))).id
+            for round in 1:5
+                edits = lock(ctx.s.lock) do
+                    tasks = [
+                        Threads.@spawn ask(ctx, "PATCH", "/api/nodes/$id";
+                            body = Dict("params" => p)) for
+                        p in (Dict("column" => "x$round"), Dict("span" => round))
+                    ]
+                    sleep(0.3)
+                    tasks
+                end
+                @test all(t -> fetch(t).status == 200, edits)
+                params = Loki.getnode(ctx.s.graph, id).params
+                @test (params["column"], params["span"]) == ("x$round", round)
+            end
+        end
+    end
+
+    # HTTP.jl calls the handler on the interactive threads, and work there would
+    # hold up every socket. A clock's interval is evaluated inside the request.
+    @testset "requests are handled on the default thread pool" begin
+        withserver() do ctx
+            HANDLERPOOL[] = :none
+            id = asjson(
+                ask(ctx, "POST", "/api/nodes";
+                    body = Dict("kind" => "clock",
+                        "params" => Dict(
+                            "interval" => "(Main.HANDLERPOOL[] = Threads.threadpool(); 10)",
+                        ))),
+            ).id
+            @test ask(ctx, "POST", "/api/nodes/$id/freeze"; body = Dict()).status in
+                  (200, 201)
+            @test HANDLERPOOL[] === :default
+        end
+    end
+
+    # The run and the request share the default pool. With one thread there, as in a
+    # plain `julia`, a run that never yields would finish before the cancel is read.
+    @testset "a cancel reaches a run in flight" begin
+        withserver() do ctx
+            clock = Loki.addnode!(ctx.s, "clock",
+                Dict("interval" => "1", "batchsize" => 1))
+            slow = Loki.addnode!(ctx.s, "filterrows",
+                Dict("predicate" => "r -> (t = time_ns(); \
+                    while time_ns() - t < 50_000_000 end; true)"))
+            Loki.connect!(ctx.s, (clock, :out), (slow, :in))
+            ask(ctx, "POST", "/api/cancel")        # compiled before it is timed
+            @test ask(ctx, "POST", "/api/run"; body = Dict("targets" => [slow])).status ==
+                  200
+            @test ask(ctx, "POST", "/api/cancel").status == 200
+            wait(ctx.s.run)
+            @test Loki.status(ctx.s, slow) === :idle
+            @test Loki.result(ctx.s, slow) === nothing
+        end
+    end
+
+    # The router answers these itself, and the reply has to be a whole one.
+    @testset "a method a route does not take is a 405" begin
+        withserver() do ctx
+            for (method, path) in (("DELETE", "/api/graph"), ("POST", "/api/nowhere"))
+                r = ask(ctx, method, path)
+                @test r.status == 405
+                @test asjson(r).error == "method not allowed"
+            end
+        end
+    end
+
+    # A session is driven from the REPL while it is served, so a request has to see
+    # what was defined after `serve`: here, a table type's methods.
+    @testset "a method defined after serving is visible to a request" begin
+        withserver() do ctx
+            T = Loki.Tables
+            @eval Main begin
+                struct LateTable
+                    x::Vector{Int}
+                end
+                $T.istable(::Type{LateTable}) = true
+                $T.columnaccess(::Type{LateTable}) = true
+                $T.columns(t::LateTable) = (x = t.x,)
+                $T.schema(::LateTable) = $T.Schema((:x,), (Int,))
+            end
+            Base.invokelatest() do
+                Loki.addtable!(ctx.s, "late", Main.LateTable([1, 2]))
+            end
+            r = ask(ctx, "GET", "/api/tables")
+            @test r.status == 200
+            @test only(t for t in asjson(r) if t.name == "late").rows == 2
         end
     end
 
@@ -689,15 +786,22 @@ end
                 end
                 @test refused || label == ""
             end
-            # ... and still accepted with one.
-            ok = try
-                HTTP.WebSockets.open(ws -> nothing,
-                    "ws://127.0.0.1:$(ctx.port)/ws?token=$(ctx.token)")
-                true
-            catch
-                false
+            # ... and still accepted with one, from a browser on this machine and
+            # from one that `tailscale serve` proxies here: that origin is `https`,
+            # though the request reaches this socket in the clear.
+            public = "ws.example-tailnet.ts.net"
+            for headers in (Pair{String,String}[],
+                ["Origin" => "http://127.0.0.1:$(ctx.port)"],
+                ["Host" => public, "Origin" => "https://$public"])
+                ok = try
+                    HTTP.WebSockets.open(ws -> nothing,
+                        "ws://127.0.0.1:$(ctx.port)/ws?token=$(ctx.token)"; headers)
+                    true
+                catch
+                    false
+                end
+                @test ok
             end
-            @test ok
         end
     end
 
