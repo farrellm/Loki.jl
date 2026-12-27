@@ -513,6 +513,9 @@ function streamjob(run::Run, ctx::Context, job::Job, progress)
     chunks = DataFrame[]
     rows = 0
     for chunk in runchunks(ctx, job.pipeline)
+        # Requests share the default pool with this task, and a plain `julia` has
+        # one thread there: without a turn, a cancel waits for the run to finish.
+        yield()
         run.cancelled[] && return nothing
         push!(chunks, chunk)
         rows += nrow(chunk)

@@ -420,6 +420,26 @@ end
         end
     end
 
+    # The run and the request share the default pool. With one thread there, as in a
+    # plain `julia`, a run that never yields would finish before the cancel is read.
+    @testset "a cancel reaches a run in flight" begin
+        withserver() do ctx
+            clock = Loki.addnode!(ctx.s, "clock",
+                Dict("interval" => "1", "batchsize" => 1))
+            slow = Loki.addnode!(ctx.s, "filterrows",
+                Dict("predicate" => "r -> (t = time_ns(); \
+                    while time_ns() - t < 50_000_000 end; true)"))
+            Loki.connect!(ctx.s, (clock, :out), (slow, :in))
+            ask(ctx, "POST", "/api/cancel")        # compiled before it is timed
+            @test ask(ctx, "POST", "/api/run"; body = Dict("targets" => [slow])).status ==
+                  200
+            @test ask(ctx, "POST", "/api/cancel").status == 200
+            wait(ctx.s.run)
+            @test Loki.status(ctx.s, slow) === :idle
+            @test Loki.result(ctx.s, slow) === nothing
+        end
+    end
+
     # The router answers these itself, and the reply has to be a whole one.
     @testset "a method a route does not take is a 405" begin
         withserver() do ctx
