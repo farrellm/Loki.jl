@@ -563,7 +563,8 @@ only way a write node writes. Runs on the calling task; an error is raised as a
 """
 function write!(s::Session, id::AbstractString; context::AbstractString = "analysis")
     nid = String(id)
-    ctx, p = lock(s.lock) do
+    # The kind is kept for the log event: the node may be gone once the write is done.
+    kind, ctx, p = lock(s.lock) do
         node = getnode(s.graph, nid)
         iswrite(nodekind(node.kind)) ||
             throw(ArgumentError("node $nid ($(node.kind)) is not a write node"))
@@ -571,12 +572,13 @@ function write!(s::Session, id::AbstractString; context::AbstractString = "analy
         ctx = namedcontext(env, context)
         c = Compilation(s.graph, env, ctx, nodehashes(s.graph, env), s.cache,
             Dict{String,NamedTuple}(), Set([nid]))
-        ctx, Base.invokelatest(compileport!, c, nid, first(outputs(nodekind(node.kind))))
+        node.kind, ctx,
+        Base.invokelatest(compileport!, c, nid, first(outputs(nodekind(node.kind))))
     end
     Base.invokelatest(scan, ctx, p)
     emit!(s, :log,
         Dict{String,Any}("level" => "info", "id" => nid,
-            "message" => "wrote $(getnode(s.graph, nid).kind) node $nid"))
+            "message" => "wrote $kind node $nid"))
     return s
 end
 

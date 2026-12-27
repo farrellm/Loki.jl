@@ -424,8 +424,7 @@ function buildrouter(srv::Server)
                 Dict{String,Any}(get(body, "params", Dict{String,Any}()));
                 id = get(body, "id", nothing),
                 position = Tuple(Float64.(get(body, "position", [0.0, 0.0]))))
-            jsonresponse(Dict("id" => id, "node" => nodeevent(getnode(s.graph, id)));
-                status = 201)
+            jsonresponse(Dict("id" => id, "node" => lockednodeevent(s, id)); status = 201)
         end,
     )
 
@@ -448,7 +447,7 @@ function buildrouter(srv::Server)
                 setposition!(s, id, Tuple(Float64.(body["position"])))
             (haskey(body, "params") || haskey(body, "position")) ||
                 throw(ArgumentError("give params, position, or both"))
-            jsonresponse(Dict("node" => nodeevent(getnode(s.graph, id))))
+            jsonresponse(Dict("node" => lockednodeevent(s, id)))
         end,
     )
 
@@ -523,11 +522,9 @@ function buildrouter(srv::Server)
         "/api/contexts/{name}",
         function (req)
             name = contextparam(req)
-            setcontext!(s, name, readcontext(JSON3.read(String(req.body))))
-            jsonresponse(
-                Dict("name" => String(name),
-                    "context" => contextevent(s.contexts[name])),
-            )
+            ctx = readcontext(JSON3.read(String(req.body)))
+            setcontext!(s, name, ctx)
+            jsonresponse(Dict("name" => String(name), "context" => contextevent(ctx)))
         end,
     )
 
@@ -748,6 +745,10 @@ function fileentry(path::AbstractString, name::AbstractString)
         nothing
     end
 end
+
+# Requests run in parallel, so another one may be changing the graph right now.
+lockednodeevent(s::Session, id::AbstractString) =
+    lock(() -> nodeevent(getnode(s.graph, id)), s.lock)
 
 # Read, merged and written under one hold of the lock: requests run in parallel,
 # and one that read before another wrote would undo it.

@@ -825,7 +825,8 @@ turned off: it refuses the `https` origin that `tailscale serve` proxies over
 plain HTTP, and Loki's own `Origin` check runs first. Its `invokelatest` is
 turned on, so that a method defined after `serve` is visible to a request. The
 router's own 404 and 405 are replaced with JSON errors, because its empty body
-cannot be written to a stream.
+cannot be written to a stream. Requests run in parallel, so they read the
+session only under its lock.
 Oxygen.jl was
 evaluated and declined: it brings JSON.jl alongside JSON3 — two serializers with
 different `NaN` behaviour, in a process where sanitizing `NaN` is already the

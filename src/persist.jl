@@ -71,9 +71,9 @@ function opensession!(s::Session, path::AbstractString)
     lock(s.lock) do
         cancel!(s)
         adopt!(s, fresh)
+        graphchanged!(s, "open"; path = String(path),
+            invalidated = sort!(collect(keys(s.graph.nodes))))
     end
-    graphchanged!(s, "open"; path = String(path),
-        invalidated = sort!(collect(keys(s.graph.nodes))))
     return s
 end
 
