@@ -420,6 +420,29 @@ end
         end
     end
 
+    # A session is driven from the REPL while it is served, so a request has to see
+    # what was defined after `serve`: here, a table type's methods.
+    @testset "a method defined after serving is visible to a request" begin
+        withserver() do ctx
+            T = Loki.Tables
+            @eval Main begin
+                struct LateTable
+                    x::Vector{Int}
+                end
+                $T.istable(::Type{LateTable}) = true
+                $T.columnaccess(::Type{LateTable}) = true
+                $T.columns(t::LateTable) = (x = t.x,)
+                $T.schema(::LateTable) = $T.Schema((:x,), (Int,))
+            end
+            Base.invokelatest() do
+                Loki.addtable!(ctx.s, "late", Main.LateTable([1, 2]))
+            end
+            r = ask(ctx, "GET", "/api/tables")
+            @test r.status == 200
+            @test only(t for t in asjson(r) if t.name == "late").rows == 2
+        end
+    end
+
     @testset "results and diagnostics" begin
         withserver() do ctx
             n1, n2, _ = buildchain(ctx)

@@ -1180,7 +1180,10 @@ function serve(s::Session; port::Integer = 8712,
     srv.router = buildrouter(srv)
     # No HTTP/2: a WebSocket cannot be upgraded over it, and no browser speaks it
     # without TLS, which `tailscale serve` ends before the request gets here.
-    http = HTTP.listen!("127.0.0.1", Int(port); allow_h2c = false) do stream
+    # `invokelatest`, because the REPL goes on defining methods — a node kind, a
+    # package whose table type is added — after the server has started.
+    http = HTTP.listen!("127.0.0.1", Int(port); allow_h2c = false,
+        invokelatest = true) do stream
         servestream(srv, stream)
     end
     srv.http = http

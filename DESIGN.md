@@ -822,7 +822,8 @@ cannot be upgraded over HTTP/2. HTTP.jl calls the handler on Julia's
 hold those up, so each request is handled on the default pool while the socket's
 reader and writer stay interactive. HTTP.jl's own WebSocket origin check is
 turned off: it refuses the `https` origin that `tailscale serve` proxies over
-plain HTTP, and Loki's own `Origin` check runs first.
+plain HTTP, and Loki's own `Origin` check runs first. Its `invokelatest` is
+turned on, so that a method defined after `serve` is visible to a request.
 Oxygen.jl was
 evaluated and declined: it brings JSON.jl alongside JSON3 — two serializers with
 different `NaN` behaviour, in a process where sanitizing `NaN` is already the
