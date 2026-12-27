@@ -403,7 +403,10 @@ end
 
 function buildrouter(srv::Server)
     s = srv.session
-    r = HTTP.Router()
+    # HTTP.jl's own 404 and 405 have an `EmptyBody`, which `writeresponse` cannot
+    # write to a stream, and which says nothing to a client that reads `error`.
+    r = HTTP.Router(_ -> jsonerror(404, "no such route"),
+        _ -> jsonerror(405, "method not allowed"))
 
     HTTP.register!(r, "GET", "/api/nodekinds", _ -> jsonresponse(nodekindsjson()))
 

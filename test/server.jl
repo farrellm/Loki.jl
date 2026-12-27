@@ -420,6 +420,17 @@ end
         end
     end
 
+    # The router answers these itself, and the reply has to be a whole one.
+    @testset "a method a route does not take is a 405" begin
+        withserver() do ctx
+            for (method, path) in (("DELETE", "/api/graph"), ("POST", "/api/nowhere"))
+                r = ask(ctx, method, path)
+                @test r.status == 405
+                @test asjson(r).error == "method not allowed"
+            end
+        end
+    end
+
     # A session is driven from the REPL while it is served, so a request has to see
     # what was defined after `serve`: here, a table type's methods.
     @testset "a method defined after serving is visible to a request" begin
